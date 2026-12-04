@@ -1,8 +1,9 @@
 name: PR Review Bot
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["DNS Validation & Sync"]
+    types: [completed]
 
 permissions:
   pull-requests: write
@@ -11,6 +12,7 @@ permissions:
 
 jobs:
   review-bot:
+    if: ${{ github.event.workflow_run.event == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
       - name: Generate Bot Token
@@ -26,9 +28,22 @@ jobs:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
             const { owner, repo } = context.repo;
-            const pr = context.payload.pull_request;
+            const run = context.payload.workflow_run;
+
+            const { data: openPrs } = await github.rest.pulls.list({
+              owner,
+              repo,
+              state: "open",
+              per_page: 50
+            });
+
+            const pr = openPrs.find((p) => p.head.sha === run.head_sha);
+            if (!pr) {
+              core.info("No matching open PR found.");
+              return;
+            }
+
             const issue_number = pr.number;
-            const action = context.payload.action;
 
             async function ensureLabel(name, color, description) {
               try {
@@ -63,9 +78,18 @@ jobs:
               }
             }
 
-            if (action === "opened") {
+            const { data: comments } = await github.rest.issues.listComments({
+              owner,
+              repo,
+              issue_number
+            });
+
+            const welcomeMarker = "<!-- the-dev-welcome-bot -->";
+            const hasWelcome = comments.some((c) => c.body && c.body.includes(welcomeMarker));
+
+            if (!hasWelcome) {
               const welcomeBody = [
-                "<!-- the-dev-welcome-bot -->",
+                welcomeMarker,
                 "### Hi there! 👋",
                 "",
                 "Thanks for opening a pull request for **`the-dev.xyz`**. While waiting for a maintainer to review your request, please check a few quick things:",
@@ -97,6 +121,9 @@ jobs:
             let hasNSRequest = false;
             const detectedTypes = new Set();
 
+            const headOwner = pr.head.repo ? pr.head.repo.owner.login : owner;
+            const headRepo = pr.head.repo ? pr.head.repo.name : repo;
+
             for (const file of files) {
               if (!file.filename.startsWith("domains/") || !file.filename.endsWith(".json")) {
                 hasInvalidFile = true;
@@ -108,8 +135,8 @@ jobs:
 
               try {
                 const { data: contentData } = await github.rest.repos.getContent({
-                  owner,
-                  repo,
+                  owner: headOwner,
+                  repo: headRepo,
                   path: file.filename,
                   ref: pr.head.sha
                 });
@@ -149,11 +176,6 @@ jobs:
             }
 
             const noticeMarker = "<!-- the-dev-notice-bot -->";
-            const { data: comments } = await github.rest.issues.listComments({
-              owner,
-              repo,
-              issue_number
-            });
             const existingNotice = comments.find((c) => c.body && c.body.includes(noticeMarker));
 
             let noticeSections = [];
@@ -167,6 +189,32 @@ jobs:
             if (hasInvalidFile) {
               noticeSections.push([
                 "> **Invalid file detected:**",
-                ...invalidReasons.map((r) => `> - ${r}`) ].join("\n")); }  if (noticeSections.length > 0) { const noticeBody = `${noticeMarker}\n${noticeSections.join("\n\n")}`; if (existingNotice) { await github.rest.issues.updateComment({ owner, repo, comment_id: existingNotice.id, body: noticeBody }); } else { await github.rest.issues.createComment({ owner, repo, issue_number, body: noticeBody }); } } else if (existingNotice) { await github.rest.issues.updateComment({ owner, repo, comment_id: existingNotice.id, body: `${noticeMarker}\n> **Resolved:** All file issues have been fixed. Your pull request is now ready for maintainer review.`
+                ...invalidReasons.map((r) => `> - ${r}`)
+              ].join("\n"));
+            }
+
+            if (noticeSections.length > 0) {
+              const noticeBody = `${noticeMarker}\n${noticeSections.join("\n\n")}`;
+              if (existingNotice) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existingNotice.id,
+                  body: noticeBody
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number,
+                  body: noticeBody
+                });
+              }
+            } else if (existingNotice) {
+              await github.rest.issues.updateComment({
+                owner,
+                repo,
+                comment_id: existingNotice.id,
+                body: `${noticeMarker}\n> **Resolved:** All file issues have been fixed. Your pull request is now ready for maintainer review.`
               });
             }
