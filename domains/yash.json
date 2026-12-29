@@ -4,6 +4,6 @@
     "email": "yashushankar79987@gmail.com"
   },
   "records": {
-    "CNAME": "dcdc7f045571d6a3.vercel-dns-017.com."
+    "TXT": "vc-domain-verify=yash.the-dev.xyz,40e63338a5ebce39d14e"
   }
 }
